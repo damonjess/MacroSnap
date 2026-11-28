@@ -60,6 +60,13 @@ data class DailyMetricsEntity(
     val weightKg: Float? = null
 )
 
+@Entity(tableName = "cached_barcodes")
+data class CachedBarcodeEntity(
+    @PrimaryKey val barcode: String,
+    val resultJson: String,
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
 @Dao
 interface MealLogDao {
     @Query("SELECT * FROM meal_logs WHERE dateEpochDay = :epochDay ORDER BY timestampMillis DESC")
@@ -97,11 +104,17 @@ interface MealLogDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMetrics(metrics: DailyMetricsEntity)
+
+    @Query("SELECT * FROM cached_barcodes WHERE barcode = :barcode LIMIT 1")
+    suspend fun getCachedBarcode(barcode: String): CachedBarcodeEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCachedBarcode(entry: CachedBarcodeEntity)
 }
 
 @Database(
-    entities = [MealLogEntity::class, DailyMetricsEntity::class],
-    version = 3,
+    entities = [MealLogEntity::class, DailyMetricsEntity::class, CachedBarcodeEntity::class],
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -110,7 +123,6 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         @Volatile private var INSTANCE: AppDatabase? = null
 
-        /** Preserves existing meal logs & metrics when adding categories, photos, favorites, sub-items and weight. */
         private val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE meal_logs ADD COLUMN category TEXT NOT NULL DEFAULT 'SNACK'")
@@ -121,6 +133,20 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS cached_barcodes (
+                        barcode TEXT NOT NULL PRIMARY KEY,
+                        resultJson TEXT NOT NULL,
+                        updatedAtMillis INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -128,7 +154,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "macrosnap.db"
                 )
-                    .addMigrations(MIGRATION_2_3)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

@@ -173,9 +173,10 @@ class NutritionRepository {
                 """.trimIndent()
 
                 ScannerCaptureMode.NUTRITION_LABEL_OCR -> """
-                    Read this Nutrition Facts table / food package label using OCR.
-                    Extract Per 100g values (calories, proteinGrams, carbsGrams, fatGrams, fiberGrams, saturates100g, sugars100g, salt100g) and set subItems grams to 100.
-                    If an ingredients list is also visible, transcribe it into `ingredients` and populate `ingredientFacts`, `additiveDetails`, `healthScore` (0-100), and `healthVerdict`.
+                    Read BOTH the Nutrition Information table AND the Ingredients list on the back of this food pack using OCR.
+                    1. Extract exact Per 100g values (calories, proteinGrams, carbsGrams, fatGrams, fiberGrams, saturates100g, sugars100g, salt100g) and set the single subItems entry grams to 100.
+                    2. Transcribe the full ingredients list into `ingredients`, evaluate every ingredient in `ingredientFacts` (GOOD, CAUTION, or BAD), and populate `additiveDetails` for any emulsifiers, glazing agents, preservatives, sweeteners, or E-numbers.
+                    3. Populate `healthScore` (0-100) and a concise `healthVerdict`. Note any pack serving weight (e.g. 1/4 pack = 20g) in `confidenceNote`.
                 """.trimIndent()
 
                 ScannerCaptureMode.MEAL_OR_BARCODE -> """
@@ -616,6 +617,12 @@ class NutritionRepository {
 
     fun decodeSubItems(raw: String): List<DetectedFoodItem> =
         if (raw.isBlank()) emptyList() else runCatching { json.decodeFromString<List<DetectedFoodItem>>(raw) }.getOrDefault(emptyList())
+
+    fun encodeNutritionResult(result: NutritionResult): String =
+        json.encodeToString(result)
+
+    fun decodeNutritionResult(raw: String): NutritionResult? =
+        runCatching { json.decodeFromString<NutritionResult>(raw) }.getOrNull()
 
     private fun scaleBitmap(bitmap: Bitmap, maxEdge: Int): Bitmap {
         val ratio = minOf(maxEdge.toFloat() / bitmap.width, maxEdge.toFloat() / bitmap.height)

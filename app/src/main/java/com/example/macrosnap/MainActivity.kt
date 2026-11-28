@@ -64,7 +64,8 @@ import java.time.format.DateTimeFormatter
 private data class PendingMealDraft(
     val result: NutritionResult,
     val source: String,
-    val editingLog: MealLogEntity? = null
+    val editingLog: MealLogEntity? = null,
+    val barcodeToCache: String? = null
 )
 
 class MainActivity : ComponentActivity() {
@@ -172,6 +173,7 @@ fun MacroSnapApp(
     var showRecentDialog by remember { mutableStateOf(false) }
     var showWeightDialog by remember { mutableStateOf(false) }
     var missingBarcodePrompt by remember { mutableStateOf<String?>(null) }
+    var activeBarcodeToCache by remember { mutableStateOf<String?>(null) }
 
     var isLoading by remember { mutableStateOf(false) }
     var loadingMessage by remember { mutableStateOf("Analyzing nutrition & ingredients...") }
@@ -241,10 +243,12 @@ fun MacroSnapApp(
                 isLoading = true
                 loadingMessage = when (captureMode) {
                     ScannerCaptureMode.INGREDIENTS_OCR -> "Scanning ingredients & evaluating Good vs. Bad facts..."
-                    ScannerCaptureMode.NUTRITION_LABEL_OCR -> "Reading Nutrition Facts label..."
+                    ScannerCaptureMode.NUTRITION_LABEL_OCR -> "Reading Nutrition Facts & Ingredients..."
                     ScannerCaptureMode.MEAL_OR_BARCODE -> "Analyzing meal portions & macros..."
                 }
                 errorMessage = null
+                val barcodeForCache = activeBarcodeToCache
+                activeBarcodeToCache = null
                 scope.launch {
                     val savedPhotoPath = withContext(Dispatchers.IO) {
                         NutritionRepository.saveMealThumbnail(context, bitmap)
@@ -258,7 +262,8 @@ fun MacroSnapApp(
                             }
                             pendingDraft = PendingMealDraft(
                                 result = result.copy(photoPath = savedPhotoPath),
-                                source = sourceTag
+                                source = sourceTag,
+                                barcodeToCache = barcodeForCache
                             )
                         }
                         .onFailure { errorMessage = it.message }
@@ -271,21 +276,29 @@ fun MacroSnapApp(
                 loadingMessage = "Looking up barcode $barcode..."
                 errorMessage = null
                 scope.launch {
-                    repo.lookupBarcode(barcode)
-                        .onSuccess { result ->
-                            pendingDraft = PendingMealDraft(result = result, source = "BARCODE")
-                        }
-                        .onFailure { err ->
-                            if (err is BarcodeNotFoundException) {
-                                missingBarcodePrompt = barcode
-                            } else {
-                                errorMessage = err.message
+                    val cached = dao.getCachedBarcode(barcode)?.let { repo.decodeNutritionResult(it.resultJson) }
+                    if (cached != null) {
+                        pendingDraft = PendingMealDraft(result = cached, source = "BARCODE")
+                    } else {
+                        repo.lookupBarcode(barcode)
+                            .onSuccess { result ->
+                                pendingDraft = PendingMealDraft(result = result, source = "BARCODE")
                             }
-                        }
+                            .onFailure { err ->
+                                if (err is BarcodeNotFoundException) {
+                                    missingBarcodePrompt = barcode
+                                } else {
+                                    errorMessage = err.message
+                                }
+                            }
+                    }
                     isLoading = false
                 }
             },
-            onClose = { showCamera = false }
+            onClose = {
+                activeBarcodeToCache = null
+                showCamera = false
+            }
         )
         return
     }
@@ -1037,36 +1050,62 @@ fun MacroSnapApp(
             onDismissRequest = { missingBarcodePrompt = null },
             title = { Text("Barcode Not Found", fontWeight = FontWeight.ExtraBold) },
             text = {
-                Text(
-                    "Product ($barcode) isn't in Open Food Facts yet. You can snap the Nutrition Facts table or the Ingredients list instead.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary
-                )
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Product ($barcode) isn't in Open Food Facts yet. Snap the back of the pack once and MacroSnap will remember this barcode for next time.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    Spacer(Modifier.height(2.dp))
                     Button(
                         onClick = {
+                            activeBarcodeToCache = barcode
                             missingBarcodePrompt = null
                             launchScanner(ScannerCaptureMode.NUTRITION_LABEL_OCR)
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF042F2E))
-                    ) { Text("Macros Label", fontWeight = FontWeight.Bold) }
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF042F2E)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Scan Back of Pack (Macros + Ingredients)", fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
                     Button(
                         onClick = {
+                            activeBarcodeToCache = barcode
                             missingBarcodePrompt = null
                             launchScanner(ScannerCaptureMode.INGREDIENTS_OCR)
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = FatAmber, contentColor = Color(0xFF042F2E))
-                    ) { Text("Ingredients", fontWeight = FontWeight.Bold) }
+                        colors = ButtonDefaults.buttonColors(containerColor = FatAmber, contentColor = Color(0xFF042F2E)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Science, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Scan Ingredients Only", fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            missingBarcodePrompt = null
+                            quickAddInitialManual = true
+                            showQuickAddDialog = true
+                        },
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Manual Entry", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             },
+            confirmButton = {},
             dismissButton = {
-                TextButton(onClick = {
-                    missingBarcodePrompt = null
-                    quickAddInitialManual = true
-                    showQuickAddDialog = true
-                }) { Text("Manual Entry", color = TextSecondary) }
+                TextButton(onClick = { missingBarcodePrompt = null }) {
+                    Text("Cancel", color = TextSecondary)
+                }
             }
         )
     }
@@ -1119,6 +1158,31 @@ fun MacroSnapApp(
                                 category = category.name,
                                 photoPath = edited.photoPath,
                                 subItemsJson = encodedSubItems
+                            )
+                        )
+                    }
+                    draft.barcodeToCache?.let { code ->
+                        val gramsMatch = Regex("""\((\d+(?:\.\d+)?)g\)$""").find(edited.mealName.trim())
+                        val loggedGrams = gramsMatch?.groupValues?.get(1)?.toDoubleOrNull()
+                        val cleanName = if (gramsMatch != null) {
+                            edited.mealName.trim().removeSuffix(gramsMatch.value).trim()
+                        } else {
+                            edited.mealName.trim()
+                        }
+                        val factor = if (loggedGrams != null && loggedGrams > 0.0) 100.0 / loggedGrams else 1.0
+                        val per100gCache = edited.copy(
+                            mealName = cleanName,
+                            calories = (edited.calories * factor).toInt(),
+                            proteinGrams = edited.proteinGrams * factor,
+                            carbsGrams = edited.carbsGrams * factor,
+                            fatGrams = edited.fatGrams * factor,
+                            fiberGrams = edited.fiberGrams * factor,
+                            confidenceNote = "Saved locally for barcode $code (per 100g)"
+                        )
+                        dao.upsertCachedBarcode(
+                            CachedBarcodeEntity(
+                                barcode = code,
+                                resultJson = repo.encodeNutritionResult(per100gCache)
                             )
                         )
                     }
